@@ -256,6 +256,47 @@ are capped at 60 seconds.
 
 Hearing the visitor works through the camera's live stream (the player must not be muted).
 
+### Live talk (microphone)
+
+For a real conversation there is a WebSocket endpoint that relays microphone
+audio to the door speaker as it arrives, instead of playing a finished clip:
+
+```
+GET /api/allo_wt7/talk/{entity_id}     (WebSocket upgrade)
+```
+
+- `entity_id` is any entity of the wT7 (for example its speaker).
+- The client sends **binary** messages with raw audio: 16-bit little-endian
+  mono PCM at 8 kHz, in chunks of any size.
+- The server sends `{"type": "ready"}` once the door accepts audio (anything
+  sent before that is discarded) and `{"type": "error", "message": "..."}`
+  right before it closes the socket on a failure.
+- The talk session stays open for as long as the socket does (up to 10
+  minutes), so a push-to-talk button can simply stop sending between phrases.
+  Close the socket to release the door.
+
+The endpoint needs authentication. A browser cannot add an `Authorization`
+header to a WebSocket, so a dashboard card signs the path first and connects to
+the signed URL:
+
+```js
+const { path } = await hass.callWS({
+  type: "auth/sign_path",
+  path: "/api/allo_wt7/talk/media_player.porteiro_alto_falante",
+  expires: 30,
+});
+const ws = new WebSocket(location.origin.replace(/^http/, "ws") + path);
+ws.binaryType = "arraybuffer";
+ws.onmessage = (e) => {
+  if (JSON.parse(e.data).type === "ready") startSendingPcm(ws);
+};
+```
+
+Capture the microphone with the Web Audio API, downsample to 8 kHz and send
+`Int16Array` buffers. Browsers only allow microphone access on HTTPS (or
+`localhost`), so Home Assistant must be opened over HTTPS for this to work.
+The same single-video-session rule as talk-back applies.
+
 ## Why `button` and not `lock`?
 
 The wT7 has no state sensor — it cannot tell HA whether a door is currently open or closed. Earlier versions exposed each door as a `lock` entity with fake "unlocked → re-locked after 5s" state, which was misleading (especially for the garage gate). A `button` is honest with the hardware: one press = one pulse. If you need state, build a template `binary_sensor` on top of an external sensor you trust.
@@ -315,7 +356,8 @@ The cloud is contacted only to fetch two short-lived per-device credentials — 
 - [x] 0.7.0 — Saved SD snapshot on ring, configurable session refresh, optional auxiliary cameras (current)
 - [ ] Square-pixel (16:9) live stream
 - [x] Door audio in the live stream and a `media_player` for the door speaker
-- [ ] Talk with your computer's microphone while watching the video
+- [x] Live talk endpoint for a browser microphone (bring your own card)
+- [ ] Talk with your computer's microphone while watching the video (built-in card)
 - [ ] Push to HACS default repositories
 
 ## Reporting issues
