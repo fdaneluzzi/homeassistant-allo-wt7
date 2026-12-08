@@ -7,7 +7,10 @@ as an HA ``image`` — so a notification or dashboard can show *who rang*.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime
+from pathlib import Path
 
 from homeassistant.components.image import ImageEntity
 from homeassistant.config_entries import ConfigEntry
@@ -52,6 +55,33 @@ class AlloWT7LastRingImage(ImageEntity):
         self._entry = entry
         self._attr_unique_id = f"{entry.unique_id or entry.entry_id}_last_ring"
         self._image: bytes | None = None
+        # The picture is kept on disk too, so it survives a restart.
+        self._path = Path(
+            hass.config.path(".storage", f"{DOMAIN}_{entry.entry_id}_last_ring.jpg")
+        )
+
+    def _load(self) -> tuple[bytes, float] | None:
+        try:
+            return self._path.read_bytes(), self._path.stat().st_mtime
+        except OSError:
+            return None
+
+    def _save(self, data: bytes) -> None:
+        try:
+            self._path.write_bytes(data)
+        except OSError as err:
+            _LOGGER.debug("Could not store the last-ring picture: %s", err)
+
+    async def _restore_from_device(self) -> None:
+        """Nothing on disk: fetch the newest ring picture the door still has."""
+        for _ in range(60):  # the doorbell baseline takes a few polls to settle
+            if self._image is not None:
+                return
+            last = self._coordinator.last_picture
+            if last is not None:
+                await self._capture(last[0], last[1], restored=True)
+                return
+            await asyncio.sleep(5)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -65,7 +95,15 @@ class AlloWT7LastRingImage(ImageEntity):
         )
 
     async def async_added_to_hass(self) -> None:
-        """Subscribe to doorbell ring events."""
+        """Bring back the last picture and subscribe to doorbell ring events."""
+        stored = await self.hass.async_add_executor_job(self._load)
+        if stored is not None:
+            self._image = stored[0]
+            self._attr_image_last_updated = dt_util.utc_from_timestamp(stored[1])
+        else:
+            self._entry.async_create_background_task(
+                self.hass, self._restore_from_device(), "allo_wt7 last ring restore"
+            )
         self.async_on_remove(
             self.hass.bus.async_listen(
                 EVENT_DOORBELL_RING, self._handle_ring_event
@@ -80,7 +118,9 @@ class AlloWT7LastRingImage(ImageEntity):
             self._capture(data.get("filename", ""), data.get("starttime", ""))
         )
 
-    async def _capture(self, filename: str = "", starttime: str = "") -> None:
+    async def _capture(
+        self, filename: str = "", starttime: str = "", restored: bool = False
+    ) -> None:
         """Fetch the *saved* SD-card snapshot for this ring (the actual frame
         captured when the bell was pressed). Falls back to a fresh live frame
         only if the archive download is unavailable."""
@@ -100,6 +140,8 @@ class AlloWT7LastRingImage(ImageEntity):
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("Archive snapshot download failed: %s", exc)
                 data = None
+        if not data and restored:
+            return  # a live frame now would not be the ring's picture
         if not data:
             # Legacy fallback: a fresh live frame if no saved file came back.
             if self._coordinator.video is None:
@@ -117,6 +159,16 @@ class AlloWT7LastRingImage(ImageEntity):
             return
         self._image = data
         self._attr_image_last_updated = dt_util.utcnow()
+        if restored:
+            # Date the picture by the ring itself (device local time).
+            try:
+                taken = datetime.strptime(starttime[:19].upper(), "%Y-%m-%dT%H:%M:%S")
+                self._attr_image_last_updated = dt_util.as_utc(
+                    taken.replace(tzinfo=dt_util.DEFAULT_TIME_ZONE)
+                )
+            except ValueError:
+                pass
+        await self.hass.async_add_executor_job(self._save, data)
         self.async_write_ha_state()
 
     async def async_image(self) -> bytes | None:
