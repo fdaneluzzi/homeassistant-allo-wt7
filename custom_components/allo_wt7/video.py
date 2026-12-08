@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from .client import StreamCredentials
@@ -159,15 +160,22 @@ class _RtspBridge:
     """
 
     def __init__(
-        self, host: str, rtsp_port: int, channel: int, stream: int
+        self,
+        host: str,
+        rtsp_port: int,
+        channel: int,
+        stream: int,
+        on_release: Callable[[], None] | None = None,
     ) -> None:
         self._host = host
         self._rtsp_port = rtsp_port
         self._channel = channel
         self._stream = stream
+        self._on_release = on_release
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._ready = threading.Event()
+        self._released = threading.Event()
         self._holds = 0
         self._holds_lock = threading.Lock()
 
@@ -181,7 +189,14 @@ class _RtspBridge:
         return f"rtsp://127.0.0.1:{self._rtsp_port}/live"
 
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        # ``_released`` flips as soon as the RTSP server is closed, slightly
+        # before the thread itself exits, so callers never see a dead bridge
+        # reported as running.
+        return (
+            self._thread is not None
+            and self._thread.is_alive()
+            and not self._released.is_set()
+        )
 
     def start(self, creds: StreamCredentials) -> str:
         """Blocking: start the server (if needed) and return its URL."""
@@ -189,6 +204,7 @@ class _RtspBridge:
             return self.url
         self._stop.clear()
         self._ready.clear()
+        self._released.clear()
         self._thread = threading.Thread(
             target=self._run,
             args=(creds,),
@@ -221,6 +237,15 @@ class _RtspBridge:
             _LOGGER.exception("wT7 RTSP bridge crashed")
         finally:
             self._ready.set()  # unblock any waiter even on failure
+            self._released.set()
+            # The local RTSP server is gone now (idle, capped, stopped or
+            # crashed).  Tell the owner so it can drop anything still pointing
+            # at the dead URL.
+            if self._on_release is not None:
+                try:
+                    self._on_release()
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("wT7 release callback failed", exc_info=True)
 
     @staticmethod
     def _media_ready(stream, with_audio: bool) -> bool:
@@ -293,9 +318,39 @@ class WT7Video:
         self._lock = threading.Lock()
         self._bridge: _RtspBridge | None = None
         self._talk_lock = threading.Lock()
+        self._release_callback: Callable[[], None] | None = None
+
+    def set_release_callback(self, callback: Callable[[], None] | None) -> None:
+        """Register a callback fired (from the bridge thread) when the live
+        RTSP bridge shuts down, for whatever reason.
+
+        Home Assistant caches the RTSP URL of a camera stream and never asks
+        for it again, so once the bridge releases the device session that
+        cached stream points at a closed port.  The camera entity uses this
+        hook to discard the stale stream so the next viewer starts a new one.
+        """
+        self._release_callback = callback
+
+    def _notify_release(self) -> None:
+        callback = self._release_callback
+        if callback is not None:
+            callback()
+
+    def _new_bridge(self) -> _RtspBridge:
+        return _RtspBridge(
+            self._host,
+            self._rtsp_port,
+            self._channel,
+            self._stream,
+            on_release=self._notify_release,
+        )
 
     def _streaming(self) -> bool:
         return self._bridge is not None and self._bridge.is_running()
+
+    def is_streaming(self) -> bool:
+        """True while the local RTSP bridge is up."""
+        return self._streaming()
 
     def snapshot_bytes(
         self, creds: StreamCredentials, channel: int | None = None
@@ -327,9 +382,7 @@ class WT7Video:
         """Blocking (executor): ensure the RTSP bridge is up, return its URL."""
         with self._lock:
             if not self._streaming():
-                self._bridge = _RtspBridge(
-                    self._host, self._rtsp_port, self._channel, self._stream
-                )
+                self._bridge = self._new_bridge()
                 self._bridge.start(creds)
             return self._bridge.url  # type: ignore[union-attr]
 
@@ -351,9 +404,7 @@ class WT7Video:
             with self._lock:
                 fresh = not self._streaming()
                 if fresh:
-                    self._bridge = _RtspBridge(
-                        self._host, self._rtsp_port, self._channel, self._stream
-                    )
+                    self._bridge = self._new_bridge()
                     self._bridge.start(creds)
                 bridge = self._bridge
                 bridge.hold(1)  # type: ignore[union-attr]

@@ -18,7 +18,7 @@ import time
 
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -87,6 +87,59 @@ class AlloWT7Camera(Camera):
         self._attr_unique_id = f"{entry.unique_id or entry.entry_id}_camera"
         self._snapshot: bytes | None = None
         self._snapshot_at: float = 0.0
+
+    @property
+    def available(self) -> bool:
+        """The live view is opened on demand, so a failed stream is not "offline".
+
+        The base class marks the camera unavailable whenever its cached stream
+        worker cannot connect.  Here the RTSP bridge is deliberately torn down
+        when idle, and an unavailable entity can no longer be opened in the
+        frontend, which would leave the camera stuck until the integration is
+        reloaded.
+        """
+        return self._coordinator.video is not None
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if self._coordinator.video is not None:
+            self._coordinator.video.set_release_callback(self._bridge_released)
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._coordinator.video is not None:
+            self._coordinator.video.set_release_callback(None)
+        await super().async_will_remove_from_hass()
+
+    def _bridge_released(self) -> None:
+        """Bridge thread: the local RTSP server just shut down."""
+        self.hass.loop.call_soon_threadsafe(self._schedule_stream_reset)
+
+    @callback
+    def _schedule_stream_reset(self) -> None:
+        self.hass.async_create_task(self._async_reset_stream())
+
+    async def _async_reset_stream(self) -> None:
+        """Drop HA's cached stream once the bridge behind it is gone.
+
+        HA calls :meth:`stream_source` only when it has no stream object for
+        the camera, and otherwise keeps reconnecting to the URL it already
+        has.  After the bridge releases the device session that URL refuses
+        connections, so every later view failed with "Connection refused".
+        Clearing the stream makes the next viewer call ``stream_source`` again,
+        which starts a fresh bridge.
+        """
+        video = self._coordinator.video
+        if video is not None and video.is_streaming():
+            return  # a new bridge is already up; the stream is valid again
+        stream = self.stream
+        if stream is None:
+            return
+        self.stream = None
+        try:
+            await stream.stop()
+        except Exception:  # noqa: BLE001
+            _LOGGER.debug("wT7 could not stop the stale stream", exc_info=True)
+        self.async_write_ha_state()
 
     @property
     def device_info(self) -> DeviceInfo:
