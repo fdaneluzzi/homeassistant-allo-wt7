@@ -6,7 +6,7 @@
 
 Open the doors of your **Intelbras Allo wT7** video intercom from Home Assistant — and see who's at the door — over the local network, without keeping the official Allo Plus app running.
 
-> **Status: 0.7.2.** Door opening, doorbell ring detection, **live camera**, **ring snapshots** and **talk-back** (play audio through the door speaker) are working and validated against a real device (model `IDS9478AW`).  The live stream carries the door's microphone audio.
+> **Status: 0.7.3.** Door opening, doorbell ring detection, **live camera**, **ring snapshots** and **talk-back** (play audio through the door speaker) are working and validated against a real device (model `IDS9478AW`).  The live stream carries the door's microphone audio.
 
 ## Features
 
@@ -314,7 +314,8 @@ The cloud is contacted only to fetch two short-lived per-device credentials — 
 - [x] 0.6.1 — IP and MAC address diagnostic sensors
 - [x] 0.7.0 — Saved SD snapshot on ring, configurable session refresh, optional auxiliary cameras
 - [x] 0.7.1 — Live view restarts after the idle release instead of staying unavailable
-- [x] 0.7.2 — The last-ring picture survives a Home Assistant restart (current)
+- [x] 0.7.2 — The last-ring picture survives a Home Assistant restart
+- [x] 0.7.3 — quii-helper 0.9.0: waits for an H.264 keyframe before live view starts, fixes a race on shutdown (current)
 - [ ] Square-pixel (16:9) live stream
 - [x] Door audio in the live stream and a `media_player` for the door speaker
 - [ ] Talk with your computer's microphone while watching the video
