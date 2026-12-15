@@ -351,6 +351,20 @@ class AlloWT7Coordinator(DataUpdateCoordinator):
         except RuntimeError as err:
             raise HomeAssistantError(f"Allo wT7: {err}") from err
 
+    async def async_talk_live(
+        self, feed, cancel: threading.Event, on_ready=None
+    ) -> None:
+        """Relay live audio (see ``live_talk.py``) until ``cancel`` is set."""
+        if self.video is None:
+            raise HomeAssistantError("Allo wT7: video channel is not available")
+        creds = await self.async_get_stream_credentials()
+        try:
+            await self._hass.async_add_executor_job(
+                self.video.talk_live, creds, feed, cancel, on_ready
+            )
+        except (RuntimeError, OSError) as err:
+            raise HomeAssistantError(f"Allo wT7: {err}") from err
+
     async def async_stop_video(self) -> None:
         """Release any open video session (called on entry unload)."""
         if self.video is not None:

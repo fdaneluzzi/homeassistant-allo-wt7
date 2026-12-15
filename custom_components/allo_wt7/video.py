@@ -420,6 +420,42 @@ class WT7Video:
             finally:
                 bridge.hold(-1)  # type: ignore[union-attr]
 
+    def talk_live(
+        self,
+        creds: StreamCredentials,
+        feed,
+        cancel: threading.Event,
+        on_ready=None,
+    ) -> None:
+        """Blocking (executor): relay live audio from ``feed`` to the door speaker.
+
+        Same session rules as :meth:`send_audio`: the live bridge is started
+        (or reused) and held until ``cancel`` is set.
+        """
+        from .talk import speak_live  # noqa: PLC0415
+
+        with self._talk_lock:
+            with self._lock:
+                fresh = not self._streaming()
+                if fresh:
+                    self._bridge = _RtspBridge(
+                        self._host, self._rtsp_port, self._channel, self._stream
+                    )
+                    self._bridge.start(creds)
+                bridge = self._bridge
+                bridge.hold(1)  # type: ignore[union-attr]
+            try:
+                if fresh:
+                    time.sleep(_LIVE_SETTLE_S)  # let the device accept play
+                if not bridge.is_running():  # type: ignore[union-attr]
+                    raise RuntimeError(
+                        "the wT7 video session is busy (is the Allo Plus app "
+                        "open?) — talk-back needs it"
+                    )
+                speak_live(self._host, creds, feed, cancel, on_ready)
+            finally:
+                bridge.hold(-1)  # type: ignore[union-attr]
+
     def stop(self) -> None:
         """Release the device session (called on unload)."""
         with self._lock:

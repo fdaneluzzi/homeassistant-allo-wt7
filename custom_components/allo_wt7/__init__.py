@@ -19,6 +19,7 @@ from .const import (
     SERVICE_SEND_AUDIO,
 )
 from .coordinator import AlloWT7Coordinator
+from .live_talk import async_register_live_talk
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,6 +63,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    async_register_live_talk(hass)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     entry.async_on_unload(coordinator.async_stop_doorbell_polling)
     entry.async_on_unload(coordinator.async_stop_video)
