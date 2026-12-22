@@ -438,9 +438,7 @@ class WT7Video:
             with self._lock:
                 fresh = not self._streaming()
                 if fresh:
-                    self._bridge = _RtspBridge(
-                        self._host, self._rtsp_port, self._channel, self._stream
-                    )
+                    self._bridge = self._new_bridge()
                     self._bridge.start(creds)
                 bridge = self._bridge
                 bridge.hold(1)  # type: ignore[union-attr]
