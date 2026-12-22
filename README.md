@@ -89,6 +89,15 @@ Each press fires one open-door pulse on the relay:
 - **Social door** (`locknumber=1` by default): the relay momentarily unlocks the door; spring closes it back.
 - **Garage gate** (`locknumber=2` by default): the relay sends a pulse to the gate motor. Most gate motors **toggle** — pressing once opens, pressing again closes.
 
+### Changing the monitor IP later
+
+If the monitor gets a new address (new DHCP lease, another Wi-Fi network or
+VLAN), you don't need to remove the device: open **Settings → Devices &
+services → Intelbras Allo wT7 → ⋮ → Reconfigure** and enter the new IP. The
+integration checks that the monitor answers there, saves it and reloads;
+account, PIN, options and entities are kept. A DHCP reservation for the
+monitor is still the best way to stop the address from changing.
+
 ### Using the service in automations
 
 ```yaml

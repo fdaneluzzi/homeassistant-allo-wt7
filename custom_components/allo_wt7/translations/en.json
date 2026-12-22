@@ -18,6 +18,13 @@
           "require_pin": "Leave enabled (default). Disable only if your model opens the door without a PIN — the field below is then ignored.",
           "unlock_pin": "The numeric unlock PIN set in the app/intercom. Ignored if the option above is disabled."
         }
+      },
+      "reconfigure": {
+        "title": "Change the monitor address",
+        "description": "Set the local IP address of your wT7 monitor. Use this if the monitor got a new address or moved to another network. Your account, PIN, options and entities are kept.",
+        "data": {
+          "monitor_ip": "Monitor IP address on local network"
+        }
       }
     },
     "error": {
@@ -25,10 +32,13 @@
       "pin_required": "Enter the unlock PIN, or turn off \"Device requires an unlock PIN\" if your model opens without one.",
       "invalid_pin": "The unlock PIN does not match the device. Use the numeric door-opening PIN you set in the Allo Plus app (not your account login password). If you never set one, configure it in the app first.",
       "cannot_connect": "Cannot reach the Allo Plus cloud or the monitor.",
-      "unknown": "Unexpected error. See Home Assistant log for details."
+      "unknown": "Unexpected error. See Home Assistant log for details.",
+      "address_required": "Enter the monitor's IP address.",
+      "monitor_unreachable": "The monitor did not answer at this address. Check the address and that the monitor is online, then try again."
     },
     "abort": {
-      "already_configured": "This device is already configured."
+      "already_configured": "This device is already configured.",
+      "reconfigure_successful": "The monitor address was updated."
     }
   },
   "options": {
