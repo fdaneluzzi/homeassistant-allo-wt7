@@ -275,6 +275,11 @@ GET /api/allo_wt7/talk/{entity_id}     (WebSocket upgrade)
   minutes), so a push-to-talk button can simply stop sending between phrases.
   Close the socket to release the door.
 
+Only Home Assistant **administrators** may open a talk session by default; other
+users get `403`. To let every logged-in user talk (for example the family's
+phones), turn on *Live talk: allow non-admin users* in the integration's
+options (**Settings → Devices & services → Intelbras Allo wT7 → Configure**).
+
 The endpoint needs authentication. A browser cannot add an `Authorization`
 header to a WebSocket, so a dashboard card signs the path first and connects to
 the signed URL:

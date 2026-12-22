@@ -26,11 +26,15 @@ import logging
 import threading
 
 from aiohttp import WSMsgType, web
-from homeassistant.components.http import KEY_HASS, HomeAssistantView
+from homeassistant.components.http import KEY_HASS, KEY_HASS_USER, HomeAssistantView
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import (
+    CONF_LIVE_TALK_ALLOW_USERS,
+    DEFAULT_LIVE_TALK_ALLOW_USERS,
+    DOMAIN,
+)
 from .talk import LiveFeed
 
 _LOGGER = logging.getLogger(__name__)
@@ -62,6 +66,21 @@ class AlloWT7TalkView(HomeAssistantView):
         )
         if coordinator is None:
             return web.Response(status=404, text="not an Allo wT7 entity")
+
+        # Speaking at the door is for administrators, unless the owner turned
+        # on "allow non-admin users" in the integration options.
+        config_entry = hass.config_entries.async_get_entry(entry.config_entry_id)
+        allow_users = bool(
+            config_entry
+            and config_entry.options.get(
+                CONF_LIVE_TALK_ALLOW_USERS, DEFAULT_LIVE_TALK_ALLOW_USERS
+            )
+        )
+        user = request.get(KEY_HASS_USER)
+        if not allow_users and not (user is not None and user.is_admin):
+            return web.Response(
+                status=403, text="live talk is limited to administrators"
+            )
 
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=256 * 1024)
         await ws.prepare(request)

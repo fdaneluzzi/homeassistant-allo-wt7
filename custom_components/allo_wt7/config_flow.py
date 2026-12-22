@@ -29,6 +29,7 @@ from .const import (
     CONF_DOORBELL_ENABLED,
     CONF_DOORBELL_POLL_INTERVAL,
     CONF_DOORBELL_SESSION_REFRESH,
+    CONF_LIVE_TALK_ALLOW_USERS,
     CONF_MONITOR_IP,
     CONF_REQUIRE_PIN,
     CONF_UNLOCK_PIN,
@@ -38,6 +39,7 @@ from .const import (
     DEFAULT_DOORBELL_ENABLED,
     DEFAULT_DOORBELL_POLL_INTERVAL,
     DEFAULT_DOORBELL_SESSION_REFRESH,
+    DEFAULT_LIVE_TALK_ALLOW_USERS,
     DOMAIN,
 )
 
@@ -73,6 +75,9 @@ OPTIONS_SCHEMA = vol.Schema(
         ): cv.multi_select(
             {str(ch): f"Channel {ch}" for ch in AUX_CAMERA_CHANNELS}
         ),
+        vol.Optional(
+            CONF_LIVE_TALK_ALLOW_USERS, default=DEFAULT_LIVE_TALK_ALLOW_USERS
+        ): bool,
     }
 )
 
@@ -98,6 +103,9 @@ class AlloWT7OptionsFlow(config_entries.OptionsFlow):
             ),
             CONF_AUX_CAMERA_CHANNELS: self.config_entry.options.get(
                 CONF_AUX_CAMERA_CHANNELS, list(DEFAULT_AUX_CAMERA_CHANNELS)
+            ),
+            CONF_LIVE_TALK_ALLOW_USERS: self.config_entry.options.get(
+                CONF_LIVE_TALK_ALLOW_USERS, DEFAULT_LIVE_TALK_ALLOW_USERS
             ),
         }
         return self.async_show_form(
