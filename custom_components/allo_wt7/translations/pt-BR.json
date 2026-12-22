@@ -18,6 +18,13 @@
           "require_pin": "Deixe marcado (padrão). Desmarque apenas se o seu modelo abre a porta sem senha — nesse caso o campo abaixo é ignorado.",
           "unlock_pin": "A senha numérica de abertura definida no app/porteiro. Ignorado se a opção acima estiver desmarcada."
         }
+      },
+      "reconfigure": {
+        "title": "Alterar o endereço do monitor",
+        "description": "Informe o IP local do monitor wT7. Use quando o monitor receber um novo endereço ou mudar de rede. Conta, senha de abertura, opções e entidades são mantidas.",
+        "data": {
+          "monitor_ip": "IP do monitor na rede local"
+        }
       }
     },
     "error": {
@@ -25,10 +32,13 @@
       "pin_required": "Informe a senha de abertura, ou desmarque \"Dispositivo exige senha de abertura\" se o seu modelo abre sem senha.",
       "invalid_pin": "A senha de abertura não bate com a do dispositivo. Use a senha numérica de abertura definida no app Allo Plus (não a senha de login da conta). Se nunca a definiu, configure-a no app primeiro.",
       "cannot_connect": "Não foi possível conectar à nuvem Allo Plus ou ao monitor.",
-      "unknown": "Erro inesperado. Veja o log do Home Assistant para detalhes."
+      "unknown": "Erro inesperado. Veja o log do Home Assistant para detalhes.",
+      "address_required": "Informe o IP do monitor.",
+      "monitor_unreachable": "O monitor não respondeu neste endereço. Confira o endereço e se o monitor está online e tente novamente."
     },
     "abort": {
-      "already_configured": "Este dispositivo já está configurado."
+      "already_configured": "Este dispositivo já está configurado.",
+      "reconfigure_successful": "O endereço do monitor foi atualizado."
     }
   },
   "options": {

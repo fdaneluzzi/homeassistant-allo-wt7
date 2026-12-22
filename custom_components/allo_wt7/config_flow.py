@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry
@@ -55,6 +56,8 @@ SCHEMA = vol.Schema(
         vol.Optional(CONF_DOOR2_NAME, default=DEFAULT_DOOR2_NAME): str,
     }
 )
+
+RECONFIGURE_SCHEMA = vol.Schema({vol.Required(CONF_MONITOR_IP): str})
 
 
 OPTIONS_SCHEMA = vol.Schema(
@@ -192,3 +195,75 @@ class AlloWT7ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="user", data_schema=SCHEMA, errors=errors
         )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> FlowResult:
+        """Change the monitor's LAN address without re-adding the device.
+
+        The address is otherwise fixed at setup, so a monitor that gets a new
+        DHCP lease or moves to another network could only be fixed by removing
+        the entry.  Everything else (account, PIN, options, entities) is kept.
+        """
+        entry = self._get_reconfigure_entry()
+        errors: dict[str, str] = {}
+        current = entry.data.get(CONF_MONITOR_IP, "")
+
+        if user_input is not None:
+            monitor_ip = str(user_input.get(CONF_MONITOR_IP, "")).strip()
+            if not monitor_ip:
+                errors[CONF_MONITOR_IP] = "address_required"
+            else:
+                current = monitor_ip
+                try:
+                    await self._async_probe_monitor(entry, monitor_ip)
+                except AlloWT7AuthError:
+                    errors["base"] = "invalid_auth"
+                except (AlloWT7ConnectionError, TimeoutError, aiohttp.ClientError):
+                    # A filtered port times out instead of refusing the connection.
+                    errors[CONF_MONITOR_IP] = "monitor_unreachable"
+                except AlloWT7Error as err:
+                    _LOGGER.exception("Unexpected error during reconfigure: %s", err)
+                    errors["base"] = "unknown"
+            if not errors:
+                # The entry's update listener reloads the integration.
+                self.hass.config_entries.async_update_entry(
+                    entry, data={**entry.data, CONF_MONITOR_IP: monitor_ip}
+                )
+                return self.async_abort(reason="reconfigure_successful")
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=self.add_suggested_values_to_schema(
+                RECONFIGURE_SCHEMA, {CONF_MONITOR_IP: current}
+            ),
+            errors=errors,
+        )
+
+    async def _async_probe_monitor(self, entry: ConfigEntry, monitor_ip: str) -> None:
+        """Raise unless the monitor answers at ``monitor_ip`` (read-only).
+
+        Uses the stored PIN check, which opens no door; whether the PIN is
+        accepted does not matter here, only that the device replied.  A device
+        configured without a PIN has no read-only LAN call, so it is not probed.
+        """
+        if not entry.data.get(CONF_REQUIRE_PIN, True):
+            return
+        pin = entry.data.get(CONF_UNLOCK_PIN) or ""
+        if not pin:
+            return
+        from homeassistant.helpers.aiohttp_client import async_get_clientsession
+
+        client = AlloWT7Client(
+            async_get_clientsession(self.hass), client_id=generate_client_id()
+        )
+        oac, _info = await client.fetch_oac(
+            entry.data[CONF_EMAIL], entry.data[CONF_PASSWORD]
+        )
+        try:
+            await client.check_pin(monitor_ip=monitor_ip, oac=oac, unlock_pin=pin)
+        except AlloWT7ConnectionError:
+            raise
+        except AlloWT7Error:
+            # Any other device error still proves something answered there.
+            return
