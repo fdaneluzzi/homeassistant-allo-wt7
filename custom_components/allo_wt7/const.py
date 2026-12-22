@@ -96,3 +96,8 @@ SERVICE_SEND_AUDIO = "send_audio"
 ATTR_MEDIA_CONTENT_ID = "media_content_id"
 ATTR_LOCK_NUMBER = "lock_number"
 ATTR_REASON = "reason"
+
+# Live talk (microphone -> door speaker). Speaking at the door is restricted to
+# Home Assistant administrators unless this option is turned on.
+CONF_LIVE_TALK_ALLOW_USERS = "live_talk_allow_non_admin"
+DEFAULT_LIVE_TALK_ALLOW_USERS = False
