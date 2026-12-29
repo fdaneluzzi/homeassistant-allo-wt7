@@ -158,8 +158,8 @@ for login.
 
 - `camera.camera` — a `camera` entity with a still image and a live H.264
   stream. The stream is served to Home Assistant through a local RTSP endpoint
-  and played by HA's built-in `stream` component. With `quii-helper` 1.1.0,
-  main-camera snapshots reuse the active preview without a second RTSP viewer.
+  and played by HA's built-in `stream` component. Main-camera snapshots reuse
+  the active preview without a second device session or local RTSP viewer.
   When idle, a snapshot opens a short LAN session and returns the JPEG in memory.
 - `image.ultimo_toque` — an `image` entity showing the JPEG saved by the wT7
   when the bell rang. For a new ring, it falls back to a live snapshot if
@@ -197,11 +197,15 @@ automation:
             image: /api/image_proxy/image.ultimo_toque
 ```
 
-> **Known limitation — live aspect ratio.** The doorbell encodes anamorphic
-> video (960x1080 with a 2:1 pixel aspect ratio, i.e. 16:9). Snapshots are
-> corrected to 16:9, but the live stream is passed through unchanged, so some
-> players may show it narrow/tall. Forcing a 16:9 aspect ratio on your
-> dashboard camera card works around it.
+**Snapshot proportions.** For JPEGs captured from video, `quii-helper` uses
+the pixel aspect ratio (SAR) reported by the stream. For example, a 960x1080
+frame with SAR 2:1 becomes a 1920x1080 still. A 640x480 frame with square
+pixels stays 640x480. If SAR is missing, the original dimensions are kept.
+This also applies to auxiliary cameras, but not to JPEGs saved by the wT7.
+
+> **Live aspect ratio.** The H.264 stream is passed through unchanged. If
+> your player ignores SAR and shows the 960x1080 feed too narrow, set the
+> dashboard camera card to 16:9 for that feed.
 
 ### Auxiliary cameras (extra cameras wired to the wT7)
 

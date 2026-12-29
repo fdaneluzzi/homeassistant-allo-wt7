@@ -27,7 +27,6 @@ executor thread, never on the event loop.
 from __future__ import annotations
 
 import logging
-import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -41,52 +40,9 @@ _LOGGER = logging.getLogger(__name__)
 _STARTUP_GRACE_S = 30.0   # stop if no viewer ever connects within this window
 _IDLE_GRACE_S = 12.0      # stop this long after the last viewer disconnects
 _MAX_SESSION_S = 600.0    # absolute cap so HA can never hog the camera forever
-_FFMPEG_STILL_TIMEOUT = 20
+_STILL_TIMEOUT_S = 20
 _MEDIA_READY_TIMEOUT_S = 15.0  # wait for the device to deliver A/V
 _LIVE_SETTLE_S = 3.0      # time for a freshly started live session to be accepted
-
-# The wT7 encodes anamorphic video: coded 960x1080 with a 2:1 pixel aspect
-# ratio (SAR), i.e. a 16:9 (1920x1080) display picture.  HA sizes the camera
-# by the still image and does not apply the SAR, so a raw 960x1080 still makes
-# the whole camera render tall/squished.  We normalize to square pixels at the
-# real display resolution so stills (and the aspect HA assumes) are correct.
-_DISPLAY_SCALE = "scale=1920:1080,setsar=1"
-
-
-def _sar_correct(jpeg: bytes) -> bytes:
-    """Rescale a raw 960x1080 JPEG to its true 16:9 display geometry."""
-    proc = subprocess.run(
-        ["ffmpeg", "-nostdin", "-i", "pipe:0", "-vf", _DISPLAY_SCALE,
-         "-f", "mjpeg", "pipe:1"],
-        input=jpeg,
-        capture_output=True,
-        timeout=_FFMPEG_STILL_TIMEOUT,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        return jpeg  # fall back to the uncorrected still rather than failing
-    return proc.stdout
-
-
-
-def _patch_audio_channels() -> None:
-    """Compat shim: the wT7 reports 0 channels in its audio frame headers.
-
-    ``quii-helper`` rejects such frames, which silently drops all audio.  The
-    wT7's G.711 audio is mono, so treat a missing channel count as 1.
-    """
-    from quii_helper.media.audio.frames import CameraAudioFrame  # noqa: PLC0415
-
-    if getattr(CameraAudioFrame, "_wt7_channels_patched", False):
-        return
-    original = CameraAudioFrame.from_cpacket.__func__
-
-    def from_cpacket(cls, frame):
-        if frame.get("channels", 0) <= 0:
-            frame = {**frame, "channels": 1}
-        return original(cls, frame)
-
-    CameraAudioFrame.from_cpacket = classmethod(from_cpacket)
-    CameraAudioFrame._wt7_channels_patched = True
 
 
 def _build_lan_camera(
@@ -102,8 +58,6 @@ def _build_lan_camera(
     than breaking the whole integration import.
     """
     from quii_helper import Camera  # noqa: PLC0415
-
-    _patch_audio_channels()
 
     return Camera(
         connection_mode="lan",
@@ -123,7 +77,7 @@ def _direct_snapshot(
 ) -> bytes:
     """Open a short LAN session, capture one JPEG, return its bytes."""
     cam = _build_lan_camera(host, creds, channel, stream)
-    return _sar_correct(cam.snapshot_bytes(timeout_seconds=_FFMPEG_STILL_TIMEOUT))
+    return cam.snapshot_bytes(timeout_seconds=_STILL_TIMEOUT_S, square_pixels=True)
 
 
 class _RtspBridge:
@@ -242,7 +196,9 @@ class _RtspBridge:
             session = self._session
             if session is None:
                 raise RuntimeError("wT7 live preview has stopped")
-            return session.snapshot_bytes(timeout_seconds=_FFMPEG_STILL_TIMEOUT)
+            return session.snapshot_bytes(
+                timeout_seconds=_STILL_TIMEOUT_S, square_pixels=True
+            )
 
     def _watch(self, stream) -> None:
         """Hold the session open until idle, capped, or stopped."""
@@ -343,14 +299,13 @@ class WT7Video:
             if ch != self._channel or bridge is None or not bridge.is_running():
                 return _direct_snapshot(self._host, creds, ch, self._stream)
         try:
-            jpeg = bridge.snapshot_bytes()
+            return bridge.snapshot_bytes()
         except Exception:  # noqa: BLE001
             # Only fall back after release, never compete with a live session.
             with self._lock:
                 if self._bridge is not bridge or bridge.is_running():
                     raise
                 return _direct_snapshot(self._host, creds, ch, self._stream)
-        return _sar_correct(jpeg)
 
     def stream_url(self, creds: StreamCredentials) -> str:
         """Blocking (executor): ensure the RTSP bridge is up, return its URL."""

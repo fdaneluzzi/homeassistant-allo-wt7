@@ -3,10 +3,10 @@
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import homeassistant  # noqa: F401 - initialize HA before importing its integrations
-from quii_helper import Camera
+from quii_helper import Camera, CameraAudioFrame
 
 from custom_components.allo_wt7 import talk, video
 from custom_components.allo_wt7.client import StreamCredentials
@@ -36,17 +36,30 @@ def preview():
 class CameraCompatibilityTests(unittest.TestCase):
     def test_installed_camera_supports_in_memory_capture(self):
         creds = StreamCredentials("K" * 32, "test-auth", "test-device")
-        with (
-            patch.object(video, "_patch_audio_channels"),
-            patch.object(
-                Camera, "snapshot_bytes", autospec=True, return_value=b"raw"
-            ) as snap,
-            patch.object(video, "_sar_correct", return_value=b"jpeg") as scale,
-        ):
+        with patch.object(
+            Camera, "snapshot_bytes", autospec=True, return_value=b"jpeg"
+        ) as snap:
             camera = video.WT7Video("127.0.0.1", 8554)
             self.assertEqual(camera.snapshot_bytes(creds), b"jpeg")
-        self.assertIsInstance(snap.call_args.args[0], Camera)
-        scale.assert_called_once_with(b"raw")
+        snap.assert_called_once_with(ANY, timeout_seconds=20, square_pixels=True)
+
+    def test_building_camera_preserves_raw_audio_metadata(self):
+        creds = StreamCredentials("K" * 32, "test-auth", "test-device")
+        video._build_lan_camera("127.0.0.1", creds, 1, 2)
+        packet = {
+            "frame_tag": 0xE3,
+            "frame_stamp": 0,
+            "frame_ms": 0,
+            "bitstream": b"x",
+            "codec": 4,
+            "sample_rate": 8000,
+            "channels": 0,
+        }
+        frame = CameraAudioFrame.from_cpacket(packet)
+        self.assertEqual(frame.channels, 0)
+        self.assertEqual(frame.effective_channels, 1)
+        with self.assertRaises(ValueError):
+            CameraAudioFrame.from_cpacket({**packet, "codec": 9})  # not G.711
 
 
 class VideoTests(unittest.TestCase):
@@ -58,17 +71,14 @@ class VideoTests(unittest.TestCase):
         self.camera.snapshot_bytes.return_value = b"direct"
         self.stream = preview()
         self.camera.serve_rtsp.return_value = self.stream
-        self.enterContext(
-            patch.object(
-                video, "_sar_correct", side_effect=lambda jpeg: jpeg + b"-16:9"
-            )
-        )
         self.addCleanup(self.video.stop)
 
     def test_idle_snapshot_uses_selected_channel_and_no_file(self):
-        self.assertEqual(self.video.snapshot_bytes(self.creds), b"direct-16:9")
+        self.assertEqual(self.video.snapshot_bytes(self.creds), b"direct")
         self.build.assert_called_once_with("127.0.0.1", self.creds, 2, 1)
-        self.camera.snapshot_bytes.assert_called_once_with(timeout_seconds=20)
+        self.camera.snapshot_bytes.assert_called_once_with(
+            timeout_seconds=20, square_pixels=True
+        )
         self.camera.snapshot.assert_not_called()
         self.camera.serve_rtsp.assert_not_called()
 
@@ -78,8 +88,10 @@ class VideoTests(unittest.TestCase):
         url = self.video.stream_url(self.creds)
         self.assertEqual(url, "rtsp://127.0.0.1:8554/live")
         self.stream.wait_ready.assert_called_once_with(timeout_seconds=15)
-        self.assertEqual(self.video.snapshot_bytes(self.creds, 2), b"live-16:9")
-        self.stream.snapshot_bytes.assert_called_once_with(timeout_seconds=20)
+        self.assertEqual(self.video.snapshot_bytes(self.creds, 2), b"live")
+        self.stream.snapshot_bytes.assert_called_once_with(
+            timeout_seconds=20, square_pixels=True
+        )
         self.camera.snapshot_bytes.assert_not_called()
         with patch.object(talk, "speak") as speak:
             self.video.send_audio(self.creds, "test.wav")
@@ -92,10 +104,34 @@ class VideoTests(unittest.TestCase):
         released.assert_called_once_with()
         self.assertFalse(self.video.is_streaming())
 
+    def test_live_talk_and_snapshot_share_existing_preview(self):
+        url = self.video.stream_url(self.creds)
+        cancel = threading.Event()
+
+        def on_ready():
+            self.assertEqual(self.video._bridge._holds, 1)
+            self.assertEqual(self.video.snapshot_bytes(self.creds), b"live")
+            cancel.set()
+
+        with patch.object(talk, "TalkSession") as session:
+            self.video.talk_live(self.creds, talk.LiveFeed(), cancel, on_ready)
+            session.return_value.open.assert_called_once()
+            session.return_value.close.assert_called_once()
+        self.stream.snapshot_bytes.assert_called_once_with(
+            timeout_seconds=20, square_pixels=True
+        )
+        self.assertEqual(self.video.stream_url(self.creds), url)
+        self.assertEqual(self.video._bridge._holds, 0)
+        self.build.assert_called_once()
+        self.camera.serve_rtsp.assert_called_once()
+
     def test_auxiliary_snapshot_never_returns_main_preview(self):
         self.video.stream_url(self.creds)
-        self.assertEqual(self.video.snapshot_bytes(self.creds, 3), b"direct-16:9")
+        self.assertEqual(self.video.snapshot_bytes(self.creds, 3), b"direct")
         self.build.assert_called_with("127.0.0.1", self.creds, 3, 1)
+        self.camera.snapshot_bytes.assert_called_once_with(
+            timeout_seconds=20, square_pixels=True
+        )
         self.stream.snapshot_bytes.assert_not_called()
         self.assertTrue(self.video.is_streaming())
 
@@ -114,14 +150,16 @@ class VideoTests(unittest.TestCase):
             self.camera.serve_rtsp.call_args_list,
             [call(port=8554, audio=True), call(port=8554, audio=False)],
         )
-        self.assertEqual(self.video.snapshot_bytes(self.creds), b"live-16:9")
+        self.assertEqual(self.video.snapshot_bytes(self.creds), b"live")
         silent.snapshot_bytes.assert_not_called()
 
     def test_missing_video_never_returns_a_dead_url(self):
         self.stream.wait_ready.side_effect = TimeoutError
-        with self.assertLogs(video.__name__, "WARNING"):
-            with self.assertRaises(RuntimeError):
-                self.video.stream_url(self.creds)
+        with (
+            self.assertLogs(video.__name__, "WARNING"),
+            self.assertRaises(RuntimeError),
+        ):
+            self.video.stream_url(self.creds)
         self.assertFalse(self.video.is_streaming())
         self.assertEqual(self.stream.__exit__.call_count, 2)
 
@@ -142,9 +180,8 @@ class VideoTests(unittest.TestCase):
 
     def test_unavailable_source_releases_bridge_without_reopening_it(self):
         self.stream.wait_ready.side_effect = ConnectionError("disconnected")
-        with self.assertLogs(video.__name__, "ERROR"):
-            with self.assertRaises(RuntimeError):
-                self.video.stream_url(self.creds)
+        with self.assertLogs(video.__name__, "ERROR"), self.assertRaises(RuntimeError):
+            self.video.stream_url(self.creds)
         self.stream.__exit__.assert_called_once()
         self.camera.serve_rtsp.assert_called_once()
         self.assertFalse(self.video.is_streaming())
@@ -167,8 +204,8 @@ class VideoTests(unittest.TestCase):
             self.assertTrue(started.wait(3))
             second = pool.submit(self.video.snapshot_bytes, self.creds)
             finish.set()
-            self.assertEqual(first.result(3), b"live-16:9")
-            self.assertEqual(second.result(3), b"live-16:9")
+            self.assertEqual(first.result(3), b"live")
+            self.assertEqual(second.result(3), b"live")
         self.build.assert_called_once()
 
     def test_release_during_snapshot_falls_back_to_direct_capture(self):
@@ -179,7 +216,7 @@ class VideoTests(unittest.TestCase):
             raise RuntimeError("stream closed")
 
         self.stream.snapshot_bytes.side_effect = interrupted
-        self.assertEqual(self.video.snapshot_bytes(self.creds), b"direct-16:9")
+        self.assertEqual(self.video.snapshot_bytes(self.creds), b"direct")
         self.camera.snapshot_bytes.assert_called_once()
 
     def test_unload_during_snapshot_does_not_reopen_the_camera(self):
