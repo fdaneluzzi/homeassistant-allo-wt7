@@ -6,7 +6,7 @@
 
 Open the doors of your **Intelbras Allo wT7** video intercom from Home Assistant — and see who's at the door — over the local network, without keeping the official Allo Plus app running.
 
-> **Status: 0.7.3.** Door opening, doorbell ring detection, **live camera**, **ring snapshots** and **talk-back** (play audio through the door speaker) are working and validated against a real device (model `IDS9478AW`).  The live stream carries the door's microphone audio.
+> **Status: 0.8.0.** Door opening, doorbell ring detection, **live camera**, **ring snapshots** and **talk-back** (play audio through the door speaker) are working and validated against a real device (model `IDS9478AW`).  The live stream carries the door's microphone audio.
 
 ## Features
 
@@ -88,6 +88,15 @@ After save, you get:
 Each press fires one open-door pulse on the relay:
 - **Social door** (`locknumber=1` by default): the relay momentarily unlocks the door; spring closes it back.
 - **Garage gate** (`locknumber=2` by default): the relay sends a pulse to the gate motor. Most gate motors **toggle** — pressing once opens, pressing again closes.
+
+### Changing the monitor IP later
+
+If the monitor gets a new address (new DHCP lease, another Wi-Fi network or
+VLAN), you don't need to remove the device: open **Settings → Devices &
+services → Intelbras Allo wT7 → ⋮ → Reconfigure** and enter the new IP. The
+integration checks that the monitor answers there, saves it and reloads;
+account, PIN, options and entities are kept. A DHCP reservation for the
+monitor is still the best way to stop the address from changing.
 
 ### Using the service in automations
 
@@ -259,6 +268,52 @@ are capped at 60 seconds.
 
 Hearing the visitor works through the camera's live stream (the player must not be muted).
 
+### Live talk (microphone)
+
+For a real conversation there is a WebSocket endpoint that relays microphone
+audio to the door speaker as it arrives, instead of playing a finished clip:
+
+```
+GET /api/allo_wt7/talk/{entity_id}     (WebSocket upgrade)
+```
+
+- `entity_id` is any entity of the wT7 (for example its speaker).
+- The client sends **binary** messages with raw audio: 16-bit little-endian
+  mono PCM at 8 kHz, in chunks of any size.
+- The server sends `{"type": "ready"}` once the door accepts audio (anything
+  sent before that is discarded) and `{"type": "error", "message": "..."}`
+  right before it closes the socket on a failure.
+- The talk session stays open for as long as the socket does (up to 10
+  minutes), so a push-to-talk button can simply stop sending between phrases.
+  Close the socket to release the door.
+
+Only Home Assistant **administrators** may open a talk session by default; other
+users get `403`. To let every logged-in user talk (for example the family's
+phones), turn on *Live talk: allow non-admin users* in the integration's
+options (**Settings → Devices & services → Intelbras Allo wT7 → Configure**).
+
+The endpoint needs authentication. A browser cannot add an `Authorization`
+header to a WebSocket, so a dashboard card signs the path first and connects to
+the signed URL:
+
+```js
+const { path } = await hass.callWS({
+  type: "auth/sign_path",
+  path: "/api/allo_wt7/talk/media_player.porteiro_alto_falante",
+  expires: 30,
+});
+const ws = new WebSocket(location.origin.replace(/^http/, "ws") + path);
+ws.binaryType = "arraybuffer";
+ws.onmessage = (e) => {
+  if (JSON.parse(e.data).type === "ready") startSendingPcm(ws);
+};
+```
+
+Capture the microphone with the Web Audio API, downsample to 8 kHz and send
+`Int16Array` buffers. Browsers only allow microphone access on HTTPS (or
+`localhost`), so Home Assistant must be opened over HTTPS for this to work.
+The same single-video-session rule as talk-back applies.
+
 ## Why `button` and not `lock`?
 
 The wT7 has no state sensor — it cannot tell HA whether a door is currently open or closed. Earlier versions exposed each door as a `lock` entity with fake "unlocked → re-locked after 5s" state, which was misleading (especially for the garage gate). A `button` is honest with the hardware: one press = one pulse. If you need state, build a template `binary_sensor` on top of an external sensor you trust.
@@ -318,10 +373,12 @@ The cloud is contacted only to fetch two short-lived per-device credentials — 
 - [x] 0.7.0 — Saved SD snapshot on ring, configurable session refresh, optional auxiliary cameras
 - [x] 0.7.1 — Live view restarts after the idle release instead of staying unavailable
 - [x] 0.7.2 — The last-ring picture survives a Home Assistant restart
-- [x] 0.7.3 — quii-helper 0.9.0: waits for an H.264 keyframe before live view starts, fixes a race on shutdown (current)
+- [x] 0.7.3 — quii-helper 0.9.0: waits for an H.264 keyframe before live view starts, fixes a race on shutdown
+- [x] 0.8.0 — Change the monitor IP from the UI (Reconfigure); live talk from a browser microphone, administrators only by default (current)
 - [ ] Square-pixel (16:9) live stream
 - [x] Door audio in the live stream and a `media_player` for the door speaker
-- [ ] Talk with your computer's microphone while watching the video
+- [x] Live talk endpoint for a browser microphone (bring your own card)
+- [ ] Talk with your computer's microphone while watching the video (built-in card)
 - [ ] Push to HACS default repositories
 
 ## Reporting issues
