@@ -26,7 +26,7 @@ Open the doors of your **Intelbras Allo wT7** video intercom from Home Assistant
 - Intelbras Allo wT7 (or wT7 Lite) on your LAN, paired and working with the Allo Plus app
 - Your Allo Plus account email and password
 - The numeric unlock PIN that you set in the app the first time you opened a door
-- **FFmpeg on the host** for camera/snapshot JPEG rendering — bundled with Home Assistant OS and the official container, so no extra step on a standard install
+- **FFmpeg on the host** for JPEG rendering and decoding clips/TTS for the door speaker — bundled with Home Assistant OS and the official container, so no extra step on a standard install
 - The camera/image entities pull in the [`quii-helper`](https://pypi.org/project/quii-helper/) library automatically (declared in the manifest); no manual install needed
 
 ## Unsupported models
@@ -261,14 +261,18 @@ data:
 `media_content_id` accepts an `http(s)` URL, a `media-source://` item
 (including `media-source://tts/...` for text-to-speech), a `/local/...` URL, or
 a local file path that Home Assistant allows (e.g. `/config/www/hi.mp3`). Any
-format FFmpeg can read works; it is converted to 8 kHz mono G.711 A-law. Clips
-are capped at 60 seconds.
+format FFmpeg can read works. FFmpeg decodes clips to 8 kHz mono PCM and
+`quii-helper` negotiates the door's G.711 codec. Clips are capped at 60 seconds.
 
 > ⚠️ **Talk-back uses the camera's single video session.** The door only plays
-> audio while a live video session is open, so the integration opens one for the
-> duration of the clip. During that time the Allo Plus app and the physical
-> indoor monitor cannot use the camera. If the Allo Plus app is already showing
-> the camera, the call fails with a "video session is busy" error.
+> audio while a live video session is open. Clips and browser talk reuse the
+> active preview or start one if idle. During that time the Allo Plus app and
+> the physical indoor monitor cannot use the camera. If Allo Plus is already
+> showing the camera, close it before starting talk-back.
+
+Talk-back uses the experimental `session.start_talk_sender()` API over LAN.
+It can start even when the preview has no incoming audio. If the connection
+drops, start a new request: interrupted speech is never replayed automatically.
 
 Hearing the visitor works through the camera's live stream (the player must not be muted).
 
@@ -284,12 +288,13 @@ GET /api/allo_wt7/talk/{entity_id}     (WebSocket upgrade)
 - `entity_id` is any entity of the wT7 (for example its speaker).
 - The client sends **binary** messages with raw audio: 16-bit little-endian
   mono PCM at 8 kHz, in chunks of any size.
-- The server sends `{"type": "ready"}` once the door accepts audio (anything
-  sent before that is discarded) and `{"type": "error", "message": "..."}`
-  right before it closes the socket on a failure.
+- Wait for `{"type": "ready"}` before sending audio. It confirms the talk
+  connection is ready, not that sound has played. On failure the server sends
+  `{"type": "error", "message": "..."}` before closing the socket.
 - The talk session stays open for as long as the socket does (up to 10
   minutes), so a push-to-talk button can simply stop sending between phrases.
-  Close the socket to release the door.
+  Close the socket to stop talking. An existing viewer can keep watching;
+  otherwise the preview is released after its normal idle timeout.
 
 Only Home Assistant **administrators** may open a talk session by default; other
 users get `403`. To let every logged-in user talk (for example the family's

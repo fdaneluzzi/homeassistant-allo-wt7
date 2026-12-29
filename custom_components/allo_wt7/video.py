@@ -30,9 +30,15 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from .client import StreamCredentials
 from .const import STREAM_PORT
+
+if TYPE_CHECKING:
+    from quii_helper import CameraTalkSender
+
+    from .talk import LiveFeed
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -200,6 +206,13 @@ class _RtspBridge:
                 timeout_seconds=_STILL_TIMEOUT_S, square_pixels=True
             )
 
+    def start_talk_sender(self) -> CameraTalkSender:
+        """Open just the talk connection on this bridge's ready preview."""
+        session = self._session
+        if self._stop.is_set() or session is None or not session.ready:
+            raise RuntimeError("wT7 talk-back needs an active video session")
+        return session.start_talk_sender()
+
     def _watch(self, stream) -> None:
         """Hold the session open until idle, capped, or stopped."""
         started = time.monotonic()
@@ -315,73 +328,64 @@ class WT7Video:
                 return self._bridge.start(creds)
             return self._bridge.url  # type: ignore[union-attr]
 
+    def _run_talk(
+        self,
+        creds: StreamCredentials,
+        cancel: threading.Event,
+        play: Callable[[CameraTalkSender], None],
+    ) -> None:
+        """Serialize talk, but leave the preview available to viewers and stills."""
+        from quii_helper import QuiiHelperError  # noqa: PLC0415
+
+        with self._talk_lock:
+            with self._lock:
+                if cancel.is_set():
+                    return
+                bridge = self._bridge
+                fresh = bridge is None or not bridge.is_running()
+                if fresh:
+                    bridge = self._bridge = self._new_bridge()
+                    bridge.start(creds)
+                assert bridge is not None
+                bridge.hold(1)
+            try:
+                if fresh and cancel.wait(_LIVE_SETTLE_S):
+                    return
+                if cancel.is_set():
+                    return
+                with bridge.start_talk_sender() as sender:
+                    if not cancel.is_set():
+                        play(sender)
+            except (QuiiHelperError, OSError) as err:
+                raise RuntimeError("wT7 talk-back failed") from err
+            finally:
+                bridge.hold(-1)
+
     def send_audio(
         self,
         creds: StreamCredentials,
         source: str,
         cancel: threading.Event | None = None,
     ) -> None:
-        """Blocking (executor): play ``source`` through the door speaker.
-
-        The door only plays talk-back audio while a live video session is
-        open, so the live bridge is started (or reused) and held for the
-        duration, then released to the normal idle watchdog.
-        """
+        """Blocking (executor): play a clip using the shared preview."""
         from .talk import speak  # noqa: PLC0415
 
-        with self._talk_lock:
-            with self._lock:
-                fresh = not self._streaming()
-                if fresh:
-                    self._bridge = self._new_bridge()
-                    self._bridge.start(creds)
-                bridge = self._bridge
-                bridge.hold(1)  # type: ignore[union-attr]
-            try:
-                if fresh:
-                    time.sleep(_LIVE_SETTLE_S)  # let the device accept play
-                if not bridge.is_running():  # type: ignore[union-attr]
-                    raise RuntimeError(
-                        "the wT7 video session is busy (is the Allo Plus app "
-                        "open?) — talk-back needs it"
-                    )
-                speak(self._host, creds, source, cancel)
-            finally:
-                bridge.hold(-1)  # type: ignore[union-attr]
+        stop = cancel if cancel is not None else threading.Event()
+        self._run_talk(creds, stop, lambda sender: speak(sender, source, stop))
 
     def talk_live(
         self,
         creds: StreamCredentials,
-        feed,
+        feed: LiveFeed,
         cancel: threading.Event,
-        on_ready=None,
+        on_ready: Callable[[], None] | None = None,
     ) -> None:
-        """Blocking (executor): relay live audio from ``feed`` to the door speaker.
-
-        Same session rules as :meth:`send_audio`: the live bridge is started
-        (or reused) and held until ``cancel`` is set.
-        """
+        """Blocking (executor): relay browser audio until cancelled."""
         from .talk import speak_live  # noqa: PLC0415
 
-        with self._talk_lock:
-            with self._lock:
-                fresh = not self._streaming()
-                if fresh:
-                    self._bridge = self._new_bridge()
-                    self._bridge.start(creds)
-                bridge = self._bridge
-                bridge.hold(1)  # type: ignore[union-attr]
-            try:
-                if fresh:
-                    time.sleep(_LIVE_SETTLE_S)  # let the device accept play
-                if not bridge.is_running():  # type: ignore[union-attr]
-                    raise RuntimeError(
-                        "the wT7 video session is busy (is the Allo Plus app "
-                        "open?) — talk-back needs it"
-                    )
-                speak_live(self._host, creds, feed, cancel, on_ready)
-            finally:
-                bridge.hold(-1)  # type: ignore[union-attr]
+        self._run_talk(
+            creds, cancel, lambda sender: speak_live(sender, feed, cancel, on_ready)
+        )
 
     def stop(self) -> None:
         """Release the device session (called on unload)."""
