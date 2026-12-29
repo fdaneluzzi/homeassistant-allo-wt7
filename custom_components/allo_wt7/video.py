@@ -12,8 +12,8 @@ play is rejected with "status 11").  That one session is shared with the
 official Allo Plus app, so this module is deliberately frugal with it:
 
 - All device access is serialized through :class:`WT7Video` (one per device).
-- While a live stream is running, stills are pulled from our *own* local RTSP
-  server (one FFmpeg frame) instead of opening a second device session.
+- Main-camera stills reuse the live preview without another device session
+  or a loopback RTSP viewer.
 - The live stream is released as soon as nobody is watching (idle watchdog),
   with a hard cap as a backstop, so the Allo Plus app is free the rest of the
   time.  First viewer wins: if the app already holds the session our attempt
@@ -28,11 +28,9 @@ from __future__ import annotations
 
 import logging
 import subprocess
-import tempfile
 import threading
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 from .client import StreamCredentials
 from .const import STREAM_PORT
@@ -96,7 +94,6 @@ def _build_lan_camera(
     creds: StreamCredentials,
     channel: int,
     stream: int,
-    data_dir: str | Path | None = None,
 ):
     """Construct a LAN-mode quii-helper Camera (no .env, no cloud, no assets).
 
@@ -118,7 +115,6 @@ def _build_lan_camera(
         channel=channel,
         stream=stream,
         tls_verify=False,
-        data_dir=data_dir,
     )
 
 
@@ -126,29 +122,8 @@ def _direct_snapshot(
     host: str, creds: StreamCredentials, channel: int, stream: int
 ) -> bytes:
     """Open a short LAN session, capture one JPEG, return its bytes."""
-    with tempfile.TemporaryDirectory(prefix="wt7_snap_") as tmp:
-        cam = _build_lan_camera(host, creds, channel, stream, data_dir=tmp)
-        path = cam.snapshot(timeout_seconds=_FFMPEG_STILL_TIMEOUT)
-        return _sar_correct(Path(path).read_bytes())
-
-
-def _grab_from_rtsp(url: str) -> bytes:
-    """Pull a single JPEG frame from our own local RTSP server via FFmpeg.
-
-    This reuses the already-open stream session (no second device session).
-    """
-    proc = subprocess.run(
-        [
-            "ffmpeg", "-nostdin", "-rtsp_transport", "tcp", "-i", url,
-            "-frames:v", "1", "-q:v", "2", "-vf", _DISPLAY_SCALE,
-            "-f", "mjpeg", "pipe:1",
-        ],
-        capture_output=True,
-        timeout=_FFMPEG_STILL_TIMEOUT,
-    )
-    if proc.returncode != 0 or not proc.stdout:
-        raise RuntimeError("ffmpeg could not grab a frame from the live stream")
-    return proc.stdout
+    cam = _build_lan_camera(host, creds, channel, stream)
+    return _sar_correct(cam.snapshot_bytes(timeout_seconds=_FFMPEG_STILL_TIMEOUT))
 
 
 class _RtspBridge:
@@ -176,6 +151,8 @@ class _RtspBridge:
         self._stop = threading.Event()
         self._ready = threading.Event()
         self._released = threading.Event()
+        self._session = None
+        self._snapshot_lock = threading.Lock()
         self._holds = 0
         self._holds_lock = threading.Lock()
 
@@ -186,7 +163,10 @@ class _RtspBridge:
 
     @property
     def url(self) -> str:
-        return f"rtsp://127.0.0.1:{self._rtsp_port}/live"
+        session = self._session
+        if session is None or not session.ready:
+            raise RuntimeError("wT7 live preview is not ready")
+        return session.url
 
     def is_running(self) -> bool:
         # ``_released`` flips as soon as the RTSP server is closed, slightly
@@ -212,7 +192,9 @@ class _RtspBridge:
             daemon=True,
         )
         self._thread.start()
-        self._ready.wait(timeout=40)
+        if not self._ready.wait(timeout=40):
+            self._stop.set()
+            raise TimeoutError("wT7 live preview startup timed out")
         return self.url
 
     def _run(self, creds: StreamCredentials) -> None:
@@ -224,20 +206,27 @@ class _RtspBridge:
                 with cam.serve_rtsp(
                     port=self._rtsp_port, audio=with_audio
                 ) as stream:
-                    if not self._await_media(stream, with_audio):
-                        if with_audio and not self._stop.is_set():
-                            _LOGGER.warning(
-                                "wT7 sent no audio — falling back to video only"
-                            )
-                            continue
+                    try:
+                        stream.wait_ready(timeout_seconds=_MEDIA_READY_TIMEOUT_S)
+                    except TimeoutError:
+                        if not with_audio or self._stop.is_set():
+                            raise
+                        _LOGGER.warning(
+                            "wT7 sent no audio — falling back to video only"
+                        )
+                        continue
+                    if self._stop.is_set():
+                        return
+                    self._session = stream
                     self._ready.set()
                     self._watch(stream)
                     return
         except Exception:  # noqa: BLE001
             _LOGGER.exception("wT7 RTSP bridge crashed")
         finally:
-            self._ready.set()  # unblock any waiter even on failure
+            self._session = None
             self._released.set()
+            self._ready.set()  # unblock any waiter even on failure
             # The local RTSP server is gone now (idle, capped, stopped or
             # crashed).  Tell the owner so it can drop anything still pointing
             # at the dead URL.
@@ -247,26 +236,13 @@ class _RtspBridge:
                 except Exception:  # noqa: BLE001
                     _LOGGER.debug("wT7 release callback failed", exc_info=True)
 
-    @staticmethod
-    def _media_ready(stream, with_audio: bool) -> bool:
-        server = stream.server
-        if not (server.video_ready.is_set() and server.parameter_sets):
-            return False
-        return (not with_audio) or (
-            server.audio_ready.is_set() and server.audio_format is not None
-        )
-
-    def _await_media(self, stream, with_audio: bool) -> bool:
-        """Wait until video (and audio) are flowing, so DESCRIBE never 503s."""
-        deadline = time.monotonic() + _MEDIA_READY_TIMEOUT_S
-        while time.monotonic() < deadline and not self._stop.is_set():
-            try:
-                if self._media_ready(stream, with_audio):
-                    return True
-            except Exception:  # noqa: BLE001
-                return False
-            time.sleep(0.2)
-        return False
+    def snapshot_bytes(self) -> bytes:
+        """Serialize concurrent camera-card and ring snapshots on one preview."""
+        with self._snapshot_lock:
+            session = self._session
+            if session is None:
+                raise RuntimeError("wT7 live preview has stopped")
+            return session.snapshot_bytes(timeout_seconds=_FFMPEG_STILL_TIMEOUT)
 
     def _watch(self, stream) -> None:
         """Hold the session open until idle, capped, or stopped."""
@@ -274,16 +250,14 @@ class _RtspBridge:
         last_active = started
         grace_from = started
         seen_viewer = False
-        while not self._stop.is_set():
-            try:
-                clients = stream.server.client_count
-            except Exception:  # noqa: BLE001
-                clients = 0
+        while not self._stop.is_set() and stream.ready:
+            clients = stream.stats["rtsp_clients"]
             now = time.monotonic()
             if self._holds > 0:
                 # Talk-back in progress: keep the session, restart the clocks.
                 last_active = grace_from = now
-            if clients > 0:
+            # A snapshot used to count as a short-lived local RTSP viewer.
+            if clients > 0 or self._snapshot_lock.locked():
                 seen_viewer = True
                 last_active = now
             if seen_viewer and clients == 0 and now - last_active > _IDLE_GRACE_S:
@@ -359,31 +333,31 @@ class WT7Video:
 
         ``channel`` selects an auxiliary camera (e.g. a camera wired to the
         wT7's jumper 3). It goes through the same session lock as the main
-        channel, so the two never contend for the device's single video
-        session. Only the main channel reuses the live RTSP bridge; an aux
-        channel always takes a brief dedicated direct session (otherwise it
-        would return a frame from the main channel's running stream).
+        channel. Only the main channel reuses the live RTSP bridge. An aux
+        channel needs its own direct session and may be rejected as busy;
+        the camera entity handles retries and its cached still.
         """
         ch = self._channel if channel is None else channel
         with self._lock:
-            if ch == self._channel and self._streaming():
-                url = self._bridge.url  # type: ignore[union-attr]
-            else:
-                # Aux channel, or no stream: a brief dedicated session is safe.
+            bridge = self._bridge
+            if ch != self._channel or bridge is None or not bridge.is_running():
                 return _direct_snapshot(self._host, creds, ch, self._stream)
         try:
-            return _grab_from_rtsp(url)
+            jpeg = bridge.snapshot_bytes()
         except Exception:  # noqa: BLE001
-            # Stream went away between the check and the grab — fall back.
+            # Only fall back after release, never compete with a live session.
             with self._lock:
+                if self._bridge is not bridge or bridge.is_running():
+                    raise
                 return _direct_snapshot(self._host, creds, ch, self._stream)
+        return _sar_correct(jpeg)
 
     def stream_url(self, creds: StreamCredentials) -> str:
         """Blocking (executor): ensure the RTSP bridge is up, return its URL."""
         with self._lock:
             if not self._streaming():
                 self._bridge = self._new_bridge()
-                self._bridge.start(creds)
+                return self._bridge.start(creds)
             return self._bridge.url  # type: ignore[union-attr]
 
     def send_audio(

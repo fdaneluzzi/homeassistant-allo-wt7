@@ -149,9 +149,12 @@ for login.
 
 - `camera.camera` — a `camera` entity with a still image and a live H.264
   stream. The stream is served to Home Assistant through a local RTSP endpoint
-  and played by HA's built-in `stream` component.
-- `image.ultimo_toque` — an `image` entity that captures a fresh JPEG the moment
-  a ring is detected. Point a mobile notification at it to see who rang.
+  and played by HA's built-in `stream` component. With `quii-helper` 1.1.0,
+  main-camera snapshots reuse the active preview without a second RTSP viewer.
+  When idle, a snapshot opens a short LAN session and returns the JPEG in memory.
+- `image.ultimo_toque` — an `image` entity showing the JPEG saved by the wT7
+  when the bell rang. For a new ring, it falls back to a live snapshot if
+  the saved image is unavailable. Restoring an old ring never triggers live view.
 
 **All video is LAN.** The cloud is contacted only to refresh the stream key
 (about every 12 h, a small HTTPS call — no video ever goes through the cloud).
