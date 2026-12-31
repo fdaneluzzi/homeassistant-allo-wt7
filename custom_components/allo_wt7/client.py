@@ -232,6 +232,15 @@ class AlloWT7Client:
         """Log in and fetch the LAN video stream key/auth via get-device-token."""
         return await self._cloud_login_and_get_stream_creds(email, password, umid)
 
+    async def allow_unlock(self) -> None:
+        """Raise AlloWT7RateLimitError if an unlock now would exceed limits."""
+        async with self._lock:
+            self._enforce_rate_limit()
+
+    def record_unlock(self) -> None:
+        """Record an unlock performed outside open_door (P2P fallback)."""
+        self._unlock_history.append(time.monotonic())
+
     async def open_door(
         self,
         monitor_ip: str,

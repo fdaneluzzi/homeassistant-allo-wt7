@@ -37,8 +37,10 @@ variants ship firmware that speaks a **different LAN protocol dialect** and are
 
 - **`IDS9478W`** — cloud login works, but the device rejects the door-open
   (`set.device.opendoor`) and doorbell (`get.record.session`) commands with LAN
-  error `-1` ("command unknown"). The integration now reports a clean error and
-  disables doorbell polling on such devices instead of retrying.
+  error `-1` ("command unknown"). When `set.device.opendoor` returns `-1` the
+  integration falls back to the Allo Plus app's P2P RB-UDP unlock sequence (UDP
+  38475) for `lock_number` 1 (social door); other lock numbers still raise the
+  unsupported error. Doorbell polling is disabled on these devices.
 
 If your model returns `-1`/`-10` errors, supporting it requires capturing the
 official Allo Plus app's LAN traffic (e.g. with mitmproxy) while opening a door,

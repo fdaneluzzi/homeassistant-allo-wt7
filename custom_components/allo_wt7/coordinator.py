@@ -35,6 +35,7 @@ from .client import (
     generate_client_id,
 )
 from .audio import async_resolve_audio_source
+from .unlock_p2p import SUPPORTED_LOCK_NUMBER, P2PUnlockError, unlock_via_p2p
 from .video import WT7Video
 from .const import (
     CONF_DOORBELL_ENABLED,
@@ -319,13 +320,25 @@ class AlloWT7Coordinator(DataUpdateCoordinator):
                 )
                 return
             except AlloWT7UnsupportedError as err:
-                # Permanent, model-specific: surface a clean error in the UI
-                # instead of an unhandled traceback, and don't retry.
-                raise HomeAssistantError(
-                    "This wT7 model does not support the door-open command used "
-                    "by the integration and may use a different protocol. See the "
-                    "README ('Unsupported models')."
-                ) from err
+                # IDS9478W rejects the LAN command (error -1); the Allo Plus
+                # app opens the door over the P2P RB-UDP channel instead. Only
+                # the relay captured from the app (lock_number 1, social door)
+                # is replayed; anything else keeps the explicit error.
+                if lock_number != SUPPORTED_LOCK_NUMBER:
+                    raise HomeAssistantError(
+                        "This wT7 model does not support the door-open command "
+                        "used by the integration; the P2P fallback only "
+                        f"implements lock_number {SUPPORTED_LOCK_NUMBER}."
+                    ) from err
+                _LOGGER.debug("LAN open_door unsupported (%s); trying P2P", err)
+                try:
+                    await self._async_open_door_p2p(lock_number, oac)
+                except P2PUnlockError as p2p_err:
+                    raise HomeAssistantError(
+                        f"Allo wT7: door open failed over LAN ({err}) and P2P "
+                        f"({p2p_err})"
+                    ) from p2p_err
+                return
             except AlloWT7AuthError as err:
                 if attempt == 0:
                     _LOGGER.warning(
@@ -335,6 +348,30 @@ class AlloWT7Coordinator(DataUpdateCoordinator):
                 raise
         # unreachable, but keep type-checkers happy
         raise RuntimeError("open_door retry loop fell through")
+
+    async def _async_open_door_p2p(self, lock_number: int, oac: str) -> None:
+        """Unlock over the P2P RB-UDP tunnel (LAN opendoor unsupported)."""
+        await self._client.allow_unlock()
+        creds = await self.async_get_stream_credentials()
+        umid = (
+            self.device_info.umid
+            if self.device_info and self.device_info.umid
+            else self._entry.unique_id or ""
+        )
+        try:
+            await self._hass.async_add_executor_job(
+                unlock_via_p2p,
+                self._data[CONF_MONITOR_IP],
+                umid,
+                creds,
+                lock_number,
+                oac,
+            )
+        except P2PUnlockError:
+            raise
+        except Exception as err:  # noqa: BLE001
+            raise P2PUnlockError(f"tunnel error: {err}") from err
+        self._client.record_unlock()
 
     async def async_send_audio(
         self, media_id: str, cancel: threading.Event | None = None
