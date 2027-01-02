@@ -26,7 +26,7 @@ Open the doors of your **Intelbras Allo wT7** video intercom from Home Assistant
 - Intelbras Allo wT7 (or wT7 Lite) on your LAN, paired and working with the Allo Plus app
 - Your Allo Plus account email and password
 - The numeric unlock PIN that you set in the app the first time you opened a door
-- **FFmpeg on the host** for camera/snapshot JPEG rendering — bundled with Home Assistant OS and the official container, so no extra step on a standard install
+- **FFmpeg on the host** for JPEG rendering and decoding clips/TTS for the door speaker — bundled with Home Assistant OS and the official container, so no extra step on a standard install
 - The camera/image entities pull in the [`quii-helper`](https://pypi.org/project/quii-helper/) library automatically (declared in the manifest); no manual install needed
 
 ## Unsupported models
@@ -163,9 +163,12 @@ for login.
 
 - `camera.camera` — a `camera` entity with a still image and a live H.264
   stream. The stream is served to Home Assistant through a local RTSP endpoint
-  and played by HA's built-in `stream` component.
-- `image.ultimo_toque` — an `image` entity that captures a fresh JPEG the moment
-  a ring is detected. Point a mobile notification at it to see who rang.
+  and played by HA's built-in `stream` component. Main-camera snapshots reuse
+  the active preview without a second device session or local RTSP viewer.
+  When idle, a snapshot opens a short LAN session and returns the JPEG in memory.
+- `image.ultimo_toque` — an `image` entity showing the JPEG saved by the wT7
+  when the bell rang. For a new ring, it falls back to a live snapshot if
+  the saved image is unavailable. Restoring an old ring never triggers live view.
 
 **All video is LAN.** The cloud is contacted only to refresh the stream key
 (about every 12 h, a small HTTPS call — no video ever goes through the cloud).
@@ -199,11 +202,15 @@ automation:
             image: /api/image_proxy/image.ultimo_toque
 ```
 
-> **Known limitation — live aspect ratio.** The doorbell encodes anamorphic
-> video (960x1080 with a 2:1 pixel aspect ratio, i.e. 16:9). Snapshots are
-> corrected to 16:9, but the live stream is passed through unchanged, so some
-> players may show it narrow/tall. Forcing a 16:9 aspect ratio on your
-> dashboard camera card works around it.
+**Snapshot proportions.** For JPEGs captured from video, `quii-helper` uses
+the pixel aspect ratio (SAR) reported by the stream. For example, a 960x1080
+frame with SAR 2:1 becomes a 1920x1080 still. A 640x480 frame with square
+pixels stays 640x480. If SAR is missing, the original dimensions are kept.
+This also applies to auxiliary cameras, but not to JPEGs saved by the wT7.
+
+> **Live aspect ratio.** The H.264 stream is passed through unchanged. If
+> your player ignores SAR and shows the 960x1080 feed too narrow, set the
+> dashboard camera card to 16:9 for that feed.
 
 ### Auxiliary cameras (extra cameras wired to the wT7)
 
@@ -259,14 +266,18 @@ data:
 `media_content_id` accepts an `http(s)` URL, a `media-source://` item
 (including `media-source://tts/...` for text-to-speech), a `/local/...` URL, or
 a local file path that Home Assistant allows (e.g. `/config/www/hi.mp3`). Any
-format FFmpeg can read works; it is converted to 8 kHz mono G.711 A-law. Clips
-are capped at 60 seconds.
+format FFmpeg can read works. FFmpeg decodes clips to 8 kHz mono PCM and
+`quii-helper` negotiates the door's G.711 codec. Clips are capped at 60 seconds.
 
 > ⚠️ **Talk-back uses the camera's single video session.** The door only plays
-> audio while a live video session is open, so the integration opens one for the
-> duration of the clip. During that time the Allo Plus app and the physical
-> indoor monitor cannot use the camera. If the Allo Plus app is already showing
-> the camera, the call fails with a "video session is busy" error.
+> audio while a live video session is open. Clips and browser talk reuse the
+> active preview or start one if idle. During that time the Allo Plus app and
+> the physical indoor monitor cannot use the camera. If Allo Plus is already
+> showing the camera, close it before starting talk-back.
+
+Talk-back uses the experimental `session.start_talk_sender()` API over LAN.
+It can start even when the preview has no incoming audio. If the connection
+drops, start a new request: interrupted speech is never replayed automatically.
 
 Hearing the visitor works through the camera's live stream (the player must not be muted).
 
@@ -282,12 +293,13 @@ GET /api/allo_wt7/talk/{entity_id}     (WebSocket upgrade)
 - `entity_id` is any entity of the wT7 (for example its speaker).
 - The client sends **binary** messages with raw audio: 16-bit little-endian
   mono PCM at 8 kHz, in chunks of any size.
-- The server sends `{"type": "ready"}` once the door accepts audio (anything
-  sent before that is discarded) and `{"type": "error", "message": "..."}`
-  right before it closes the socket on a failure.
+- Wait for `{"type": "ready"}` before sending audio. It confirms the talk
+  connection is ready, not that sound has played. On failure the server sends
+  `{"type": "error", "message": "..."}` before closing the socket.
 - The talk session stays open for as long as the socket does (up to 10
   minutes), so a push-to-talk button can simply stop sending between phrases.
-  Close the socket to release the door.
+  Close the socket to stop talking. An existing viewer can keep watching;
+  otherwise the preview is released after its normal idle timeout.
 
 Only Home Assistant **administrators** may open a talk session by default; other
 users get `403`. To let every logged-in user talk (for example the family's
