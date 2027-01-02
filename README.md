@@ -41,6 +41,9 @@ variants ship firmware that speaks a **different LAN protocol dialect** and are
   integration falls back to the Allo Plus app's P2P RB-UDP unlock sequence (UDP
   38475) for `lock_number` 1 (social door); other lock numbers still raise the
   unsupported error. Doorbell polling is disabled on these devices.
+  **Note:** the P2P unlock authenticates with the device token only; the unlock PIN
+  is not sent on this path, so the device does not check it (the PIN is stored in
+  Home Assistant anyway, so anyone who can press the door button can already open it).
 
 If your model returns `-1`/`-10` errors, supporting it requires capturing the
 official Allo Plus app's LAN traffic (e.g. with mitmproxy) while opening a door,
